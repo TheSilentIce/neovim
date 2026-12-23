@@ -1646,14 +1646,14 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
         p = word_start;
       }
       at_cmdline_pos = has_modifier;
-      break;    }
+      break;
+    }
 
     scol = (int)(p - ptr);
 
     if (word_scol < 0) {
       word_scol = scol;
     }
-
 
     // check if in cmdline mode
     if (State & MODE_CMDLINE && scol == 0) {
@@ -1664,7 +1664,7 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
   scol = MAX(scol, mincol);
   word_scol = MAX(word_scol, mincol);
 
-  if (word_scol< col) {             // there is a word in front of the cursor
+  if (word_scol < col) {             // there is a word in front of the cursor
     const char *word = ptr + word_scol;
     const int word_len = col - word_scol;
     ptr += scol;
@@ -1705,8 +1705,8 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
           char *end = find_ex_command(&ea, &full);
 
           match = ea.cmdidx != CMD_SIZE && !IS_USER_CMDIDX(ea.cmdidx)
-            ? ea.cmdidx == mp->cmdidx && end == buf + len
-            : qlen - 1 == len && strncmp(q + 1, ptr, (size_t)len) == 0;
+                  ? ea.cmdidx == mp->cmdidx && end == buf + len
+                  : qlen - 1 == len && strncmp(q + 1, ptr, (size_t)len) == 0;
         }
       } else {
         match = (mp->m_mode & State)
@@ -1775,7 +1775,6 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
         const char *start = move_mods ? mods : ptr;
         clen = mb_charlen_len(start, (int)(ptr + len - start));
       }
-
 
       char *s;
       if (expr) {
