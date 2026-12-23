@@ -1476,47 +1476,39 @@ int ExpandMappings(char *pat, regmatch_T *regmatch, int *numMatches, char ***mat
   return count == 0 ? FAIL : OK;
 }
 
-/// Takes cmdline and if a modifier exists, stores it in a buffer
+/// Finds the modifiers and range before an abbreviation in the cmdline.
 ///
-/// @param[out] p Character we're on; updated past modifier
+/// @param[in,out] p Character we're on; updated past modifiers and range
 /// @param ptr Full cmdline
 /// @param mincol Offset from cmdline to start from
 /// @param[out] mods Start of modifiers and range, points into ptr
 /// @param[out] mods_len Length of mods
-/// @param[out] clen Length of line, used to update abbrev.
 ///
-/// @return true if valid modifier was found and stored, false otherwise
-static bool handle_modifier(char **p, char *ptr, const int mincol, char **mods, size_t *mods_len,
-                            int *clen){
+/// @return true if the word is at command position, false otherwise
+static bool handle_modifier(char **p, char *ptr, const int mincol, char **mods, size_t *mods_len)
+{
   bool has_pipe = false;
   int mod_offset = 0;
   const char first_char = **p;
   size_t mod_len = 0;
-  *clen = -1;
 
-  // Walk backwards from *p looking for start of trailing modifier
-  // eg ("silent", "topleft") that precedes abbr.
-  // If modifier has a pipe before it, mod_offset/has_pipe record
-  // to locate that
+  // Walk backwards from *p looking for the start of trailing modifiers
+  // (e.g. "silent", "topleft") that precede the abbreviation.
+  // If there is a pipe before them, mod_offset is the column after it.
   while (*p > ptr + mincol) {
     if (ascii_isspace(**p)) {
       *p = mb_prevptr(ptr, *p);
       if (**p == '|') {
-        *p += 2;
+        *p = skipwhite(*p + 1);
         mod_offset = (int)(*p - ptr);
         has_pipe = true;
       } else {
         char *after_space = *p + 1;
-        // five scenarios
-        // case1 => :lebron 1,2gr, where we just return false
-        // case2 => :silent 1,2gr, where we store "silent 1,2"
-        // case3 => :lebron gr | silent gr, make sure to adjust offset and store
-        // case4 => :lebron gr | silent bruh gr, we just return false
-        // case 5 => :lebron gr | lebron gr
-
-        // use skip(), if it returns the same thing, nothing is valid and return false
-        // otherwise, store everything
-
+        // :foo 1,2gr             => not a modifier, return false
+        // :silent 1,2gr          => keep "silent 1,2"
+        // :foo gr | silent gr    => only look after the pipe
+        // :foo gr | silent x gr  => "gr" is an argument, return false
+        // :foo gr | foo gr       => not a modifier, return false
         *p = mb_prevptr(ptr, *p);
         while (**p != '|' && ptr != *p) {
           *p = mb_prevptr(ptr, *p);
@@ -1524,34 +1516,29 @@ static bool handle_modifier(char **p, char *ptr, const int mincol, char **mods, 
 
         if (**p == '|') {
           has_pipe = true;
-          *p += 2;
+          *p = skipwhite(*p + 1);
           mod_offset = (int)(*p - ptr);
         }
 
-        exarg_T ea;
-        CLEAR_FIELD(ea);
+        exarg_T ea = { 0 };
         ea.cmd = *p;
         const char *errormsg;
         cmdmod_T mod;
         parse_command_modifiers(&ea, &errormsg, &mod, true);
 
-        // handles case1 and case5
+        // no modifier found
         if (ea.cmd == *p) {
-          *p = ptr;
           return false;
         }
 
-        // handles case 4
+        // another word follows, so the abbreviation is an argument
         for (char *c = ea.cmd; *c != NUL; c++) {
           if (ascii_isspace(*c)) {
-            *p = ptr;
             return false;
           }
         }
 
-        mod_len = has_pipe ? (size_t)(ea.cmd - ptr - mod_offset) : (size_t)(ea.cmd - ptr);
-        *clen = ((int)(ea.cmd - ptr) + (int)(strlen(ea.cmd))) - mod_offset;
-
+        mod_len = (size_t)(ea.cmd - ptr - mod_offset);
         *p = after_space;
       }
       break;
@@ -1570,12 +1557,11 @@ static bool handle_modifier(char **p, char *ptr, const int mincol, char **mods, 
 
   // Modifiers and range are adjacent in the cmdline, so no copy is needed.
   *mods = ptr + mod_offset;
-  *mods_len = mod_len + range_len;  *clen = *clen == -1 ? (int)(strlen(*p) + mod_len) : *clen;
-  *p = ptr + range_len + mod_offset + mod_len;
+  *mods_len = mod_len + range_len;
+  *p = *mods + *mods_len;
 
   return true;
 }
-
 // Check for an abbreviation.
 // Cursor is at ptr[col].
 // When inserting, mincol is where insert started.
@@ -1617,7 +1603,7 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
   int scol;  // starting column of the abbr.
 
   bool has_modifier = false;
-  int word_clen = 0;
+  int word_scol = -1;
   char *mods = NULL;
   size_t mods_len = 0;
   // if input is at beginning of cmdline or after a pipe
@@ -1653,20 +1639,21 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
         break;
       }
 
-      char *boundary = p;
-      word_clen = clen;
-      bool is_valid = handle_modifier(&p, ptr, mincol, &mods, &mods_len, &clen);
-      if (!is_valid) {
-        p = boundary + utfc_ptr2len(boundary);
-        clen = word_clen;
+      char *word_start = p + utfc_ptr2len(p);
+      word_scol = (int)(word_start - ptr);
+      has_modifier = handle_modifier(&p, ptr, mincol, &mods, &mods_len);
+      if (!has_modifier) {
+        p = word_start;
       }
-      has_modifier = is_valid;
-      at_cmdline_pos = is_valid;
-
-      break;
-    }
+      at_cmdline_pos = has_modifier;
+      break;    }
 
     scol = (int)(p - ptr);
+
+    if (word_scol < 0) {
+      word_scol = scol;
+    }
+
 
     // check if in cmdline mode
     if (State & MODE_CMDLINE && scol == 0) {
@@ -1674,10 +1661,12 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
     }
   }
 
-  if (scol < mincol) {
-    scol = mincol;
-  }
-  if (scol < col) {             // there is a word in front of the cursor
+  scol = MAX(scol, mincol);
+  word_scol = MAX(word_scol, mincol);
+
+  if (word_scol< col) {             // there is a word in front of the cursor
+    const char *word = ptr + word_scol;
+    const int word_len = col - word_scol;
     ptr += scol;
     int len = col - scol;
     mapblock_T *mp = curbuf->b_first_abbr;
@@ -1713,16 +1702,16 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
           xmemcpyz(buf, ptr, (size_t)len);
           ea.cmd = buf;
           int full = false;
-          find_ex_command(&ea, &full);
+          char *end = find_ex_command(&ea, &full);
 
           match = ea.cmdidx != CMD_SIZE && !IS_USER_CMDIDX(ea.cmdidx)
-            ? ea.cmdidx == mp->cmdidx
+            ? ea.cmdidx == mp->cmdidx && end == buf + len
             : qlen - 1 == len && strncmp(q + 1, ptr, (size_t)len) == 0;
         }
       } else {
         match = (mp->m_mode & State)
-                && qlen == len
-                && strncmp(q, ptr, (size_t)len) == 0;
+                && qlen == word_len
+                && strncmp(q, word, (size_t)len) == 0;
       }
 
       if (q != mp->m_keys) {
@@ -1781,8 +1770,10 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
       const bool silent = mp->m_silent;
       const bool expr = mp->m_expr;
       const bool move_mods = mp->cmdline_abbr && has_modifier && !expr;
-      if (has_modifier && !move_mods) {
-        clen = word_clen; // replaces word, leave modifiers in place
+      if (mp->cmdline_abbr) {
+        // delete back to start or cmd, or of its modifiers if they move
+        const char *start = move_mods ? mods : ptr;
+        clen = mb_charlen_len(start, (int)(ptr + len - start));
       }
 
 
