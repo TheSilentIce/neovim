@@ -1715,7 +1715,7 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
           int full = false;
           find_ex_command(&ea, &full);
 
-          match = (ea.cmdidx != CMD_SIZE)
+          match = ea.cmdidx != CMD_SIZE && !IS_USER_CMDIDX(ea.cmdidx)
             ? ea.cmdidx == mp->cmdidx
             : qlen - 1 == len && strncmp(q + 1, ptr, (size_t)len) == 0;
         }
