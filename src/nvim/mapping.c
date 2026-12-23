@@ -537,17 +537,17 @@ static mapblock_T *map_add(mapblock_T **map_table, mapblock_T **abbr_table, cons
 {
   mapblock_T *mp = xcalloc(1, sizeof(mapblock_T));
 
-  if (is_abbr && keys[0] == ':') {
-    mp->m_keys = xstrdup(keys + 1);
+  mp->m_keys = xstrdup(keys);
+  if (is_abbr && mode == MODE_CMDLINE && keys[0] == ':') {
+    mp->cmdline_abbr = true;
 
     exarg_T ea = { 0 };
-    ea.cmd = mp->m_keys;
+    ea.cmd = mp->m_keys + 1;
     int full = false;
 
     find_ex_command(&ea, &full);
     mp->cmdidx = ea.cmdidx;
   } else {
-    mp->m_keys = xstrdup(keys);
     mp->cmdidx = CMD_SIZE;
   }
   mp->m_str = args->rhs;
@@ -667,7 +667,7 @@ static int buf_do_map(int maptype, MapArguments *args, int mode, bool is_abbrev,
         xmemcpyz(keys_unescaped, lhs, (size_t)len);
         size_t keys_unescaped_len = vim_unescape_ks(keys_unescaped);
         const char *p = keys_unescaped;
-        const int first = keys_unescaped[0] == ':' ? 1 : vim_iswordp(lhs);
+        const int first = mode == MODE_CMDLINE && keys_unescaped[0] == ':' ? 1 : vim_iswordp(p);
         int last = first;
         MB_PTR_ADV(p);
         int n = 1;
@@ -1481,12 +1481,13 @@ int ExpandMappings(char *pat, regmatch_T *regmatch, int *numMatches, char ***mat
 /// @param[out] p Character we're on; updated past modifier
 /// @param ptr Full cmdline
 /// @param mincol Offset from cmdline to start from
-/// @param[out] buf Buffer that holds modifier
+/// @param[out] mods Start of modifiers and range, points into ptr
+/// @param[out] mods_len Length of mods
 /// @param[out] clen Length of line, used to update abbrev.
 ///
 /// @return true if valid modifier was found and stored, false otherwise
-static bool handle_modifier(char **p, char *ptr, const int mincol, char *buf, int *clen)
-{
+static bool handle_modifier(char **p, char *ptr, const int mincol, char **mods, size_t *mods_len,
+                            int *clen){
   bool has_pipe = false;
   int mod_offset = 0;
   const char first_char = **p;
@@ -1567,10 +1568,9 @@ static bool handle_modifier(char **p, char *ptr, const int mincol, char *buf, in
     range_len = has_pipe ? (size_t)(range_end - *p) : (size_t)(range_end - ptr) - mod_len;
   }
 
-  xmemcpyz(buf, ptr + mod_offset, mod_len);
-  xmemcpyz(buf + mod_len, ptr + mod_len + mod_offset, range_len);
-  buf[range_len + mod_len] = NUL;
-  *clen = *clen == -1 ? (int)(strlen(*p) + mod_len) : *clen;
+  // Modifiers and range are adjacent in the cmdline, so no copy is needed.
+  *mods = ptr + mod_offset;
+  *mods_len = mod_len + range_len;  *clen = *clen == -1 ? (int)(strlen(*p) + mod_len) : *clen;
   *p = ptr + range_len + mod_offset + mod_len;
 
   return true;
@@ -1617,8 +1617,9 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
   int scol;  // starting column of the abbr.
 
   bool has_modifier = false;
-  char modifiers[MAXMAPLEN + 1];
-  modifiers[0] = NUL;
+  int word_clen = 0;
+  char *mods = NULL;
+  size_t mods_len = 0;
   // if input is at beginning of cmdline or after a pipe
   // :gr and :echo "hello" | gr both count as true
   bool at_cmdline_pos = false;
@@ -1653,11 +1654,11 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
       }
 
       char *boundary = p;
-      int saved_clen = clen;
-      bool is_valid = handle_modifier(&p, ptr, mincol, modifiers, &clen);
+      word_clen = clen;
+      bool is_valid = handle_modifier(&p, ptr, mincol, &mods, &mods_len, &clen);
       if (!is_valid) {
         p = boundary + utfc_ptr2len(boundary);
-        clen = saved_clen;
+        clen = word_clen;
       }
       has_modifier = is_valid;
       at_cmdline_pos = is_valid;
@@ -1701,23 +1702,27 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
       // find entries with right mode and keys
       int match = 0;
 
-      // CMD_SIZE indicates no found cmdidx for mp
-      if (mp->cmdidx != CMD_SIZE) {
+      // ":" prefix abbr only match at cmd position
+      if (mp->cmdline_abbr) {
         if (State & MODE_CMDLINE
             && at_cmdline_pos
-            && len > 0) {
+            && len > 0
+            && len <= MAXMAPLEN) {
           exarg_T ea = { 0 };
           char buf[MAXMAPLEN + 1];
           xmemcpyz(buf, ptr, (size_t)len);
           ea.cmd = buf;
           int full = false;
           find_ex_command(&ea, &full);
-          match = (ea.cmdidx != CMD_SIZE) && (ea.cmdidx == mp->cmdidx);
+
+          match = (ea.cmdidx != CMD_SIZE)
+            ? ea.cmdidx == mp->cmdidx
+            : qlen - 1 == len && strncmp(q + 1, ptr, (size_t)len) == 0;
         }
       } else {
         match = (mp->m_mode & State)
                 && qlen == len
-                && !strncmp(q, ptr, (size_t)len);
+                && strncmp(q, ptr, (size_t)len) == 0;
       }
 
       if (q != mp->m_keys) {
@@ -1775,12 +1780,17 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
       const int noremap = mp->m_noremap;
       const bool silent = mp->m_silent;
       const bool expr = mp->m_expr;
+      const bool move_mods = mp->cmdline_abbr && has_modifier && !expr;
+      if (has_modifier && !move_mods) {
+        clen = word_clen; // replaces word, leave modifiers in place
+      }
+
 
       char *s;
       if (expr) {
         s = eval_map_expr(mp, c);
-      } else if (has_modifier) {
-        char *m_str = mp->m_str + 1;
+      } else if (move_mods) {
+        char *m_str = mp->m_str[0] == ':' ? mp->m_str + 1 : mp->m_str;
         size_t m_str_size = strlen(m_str);
 
         // handles abbr with special chars, ie "& grep"
@@ -1792,20 +1802,19 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
         }
 
         size_t offset = (size_t)(p - m_str);
-        size_t mod_len = strlen(modifiers);
 
-        size_t mem = m_str_size + mod_len + 1;
+        size_t mem = m_str_size + mods_len + 1;
         char *new_str = xmalloc(mem);
 
         xmemcpyz(new_str, m_str, offset);
-        xmemcpyz(new_str + offset, modifiers, mod_len);
-        xmemcpyz(new_str + offset + mod_len, m_str + offset, m_str_size - offset);
+        xmemcpyz(new_str + offset, mods, mods_len);
+        xmemcpyz(new_str + offset + mods_len, m_str + offset, m_str_size - offset);
 
-        size_t end = mod_len + m_str_size;
+        size_t end = mods_len + m_str_size;
         new_str[end] = NUL;
 
         s = new_str;
-      } else if (State & MODE_CMDLINE) {
+      } else if (mp->cmdline_abbr) {
         s = mp->m_str[0] == ':' ? mp->m_str + 1 : mp->m_str;
       } else {
         s = mp->m_str;
@@ -1815,7 +1824,7 @@ bool check_abbr(int c, char *ptr, int col, int mincol)
         ins_typebuf(s, noremap, 0, true, silent);
         // no abbrev. for these chars
         typebuf.tb_no_abbr_cnt += (int)strlen(s) + j + 1;
-        if (expr || has_modifier) {
+        if (expr || move_mods) {
           xfree(s);
         }
       }

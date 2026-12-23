@@ -28,5 +28,6 @@ struct mapblock {
   sctx_T m_script_ctx;      ///< SCTX where map was defined
   char *m_desc;             ///< description of mapping
   bool m_replace_keycodes;  ///< replace keycodes in result of expression
-  cmdidx_T cmdidx;          ///< RHS for cmdline abbrev.
+  cmdidx_T cmdidx;          ///< LHS for cmdline abbrev.
+  bool cmdline_abbr;        ///< ":" prefix: expand only at cmd position
 };

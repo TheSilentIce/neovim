@@ -7,6 +7,13 @@ local command = n.command
 local feed = n.feed
 local eq = t.eq
 
+-- Types `input` on the cmdline and checks the text, without executing it.
+local function check_cmdline(expected, input)
+  feed(':' .. input)
+  eq(expected, n.fn.getcmdline())
+  feed('<Esc>')
+end
+
 describe('position-aware cabbrev (:prefix)', function()
   before_each(function()
     clear()
@@ -180,5 +187,42 @@ describe('position-aware cabbrev (:prefix)', function()
     n.api.nvim_buf_set_lines(0, 0, -1, true, { 'a', 'b', 'c' })
     feed(':let g:x = 0 | silent verbose 1,2gr<CR>')
     eq({ 'c' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+  end)
+  it('ignores words longer than any possible abbreviation', function()
+    command('cabbrev :gr :grep')
+    local word = ('a'):rep(60)
+    check_cmdline(word .. ' ', word .. ' ')
+  end)
+
+  it('expands after a long sequence of modifiers', function()
+    command('cabbrev :gr :grep')
+    local mods = 'silent keepalt keepjumps keeppatterns noautocmd lockmarks '
+    check_cmdline(mods .. 'grep ', mods .. 'gr ')
+  end)
+
+  it('only the ":" prefix restricts expansion to command position', function()
+    command('cabbrev :duck :goose')
+    check_cmdline('goose ', 'duck ')
+    check_cmdline('echo duck ', 'echo duck ')
+
+    command('cabbrev foo bar')
+    check_cmdline('echo bar ', 'echo foo ')
+  end)
+  it('regular abbreviations keep their full RHS after a modifier', function()
+    command('cabbrev W write')
+    check_cmdline('silent write ', 'silent W ')
+  end)
+
+  it('":" prefix is literal for insert abbreviations', function()
+    command('iabbrev :smile: X')
+    feed('i:smile:')
+    n.poke_eventloop()
+    feed(' <Esc>')
+    eq({ 'X ' }, n.api.nvim_buf_get_lines(0, 0, -1, true))
+  end)
+  it('can be removed with :cunabbrev', function()
+    command('cabbrev :gr :grep')
+    command('cunabbrev :gr')
+    check_cmdline('gr ', 'gr ')
   end)
 end)
