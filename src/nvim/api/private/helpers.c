@@ -705,7 +705,7 @@ void api_set_error(Error *err, ErrorType errType, const char *format, ...)
   // Limit error message to 1 MB.
   size_t bufsize = MIN((size_t)len + 1, 1024 * 1024);
   err->msg = xmalloc(bufsize);
-  vsnprintf(err->msg, bufsize, format, args2);
+  (void)vsnprintf(err->msg, bufsize, format, args2);
   va_end(args2);
 
   err->type = errType;
